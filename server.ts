@@ -4,7 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import { connectDatabase } from './server/config/db';
-import { env, getAllowedOrigins } from './server/config/env';
+import { env } from './server/config/env';
+import { isOriginAllowed } from './server/middleware/csrf';
 import { errorHandler } from './server/middleware/errorHandler';
 import apiRoutes from './server/routes/index';
 
@@ -13,33 +14,18 @@ export function createApp() {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
-  const allowedOrigins = getAllowedOrigins();
   app.use(
     cors({
       origin(origin, callback) {
-        // Allow same-origin, server-to-server, and curl requests with no Origin header
-        if (!origin) {
-          callback(null, true);
-          return;
-        }
-        const normalized = origin.replace(/\/$/, '');
-        const isLocalDevOrigin =
-          env.NODE_ENV !== 'production' &&
-          /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized);
-        const isAllowed =
-          isLocalDevOrigin ||
-          allowedOrigins.includes(normalized) ||
-          /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(normalized) ||
-          /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(normalized);
-        if (isAllowed) {
+        if (isOriginAllowed(origin)) {
           callback(null, true);
         } else {
           callback(null, false);
         }
       },
-      credentials: false,
+      credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
+      allowedHeaders: ['Content-Type', 'X-Requested-With'],
     })
   );
 
@@ -67,10 +53,15 @@ export function createApp() {
 }
 
 async function startServer() {
+  if (env.IS_PRODUCTION && !env.HAS_CUSTOM_JWT_SECRET) {
+    console.warn(
+      '[SpendWise] Warning: JWT_SECRET is not set. Sessions will reset whenever the server restarts. Configure JWT_SECRET in your production environment.'
+    );
+  }
   await connectDatabase();
   const app = createApp();
 
-  if (env.NODE_ENV !== 'production') {
+  if (!env.IS_PRODUCTION) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -79,16 +70,24 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    if (fs.existsSync(distDir)) {
+    const indexHtml = path.join(distDir, 'index.html');
+    if (fs.existsSync(indexHtml)) {
       app.use(express.static(distDir));
       app.get('*', (_req, res) => {
-        res.sendFile(path.join(distDir, 'index.html'));
+        res.sendFile(indexHtml);
       });
+      console.log(`[SpendWise] Serving production frontend from ${distDir}`);
+    } else {
+      console.error(
+        `[SpendWise] Missing production build at ${indexHtml}. Run "npm run build" before starting.`
+      );
     }
   }
 
   app.listen(env.PORT, '0.0.0.0', () => {
-    console.log(`[SpendWise] Server running on http://localhost:${env.PORT}`);
+    console.log(
+      `[SpendWise] Server running on http://localhost:${env.PORT} (${env.IS_PRODUCTION ? 'production' : 'development'})`
+    );
   });
 }
 

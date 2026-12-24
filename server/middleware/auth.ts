@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { store } from '../services/store';
+import { getSessionCookie } from '../utils/cookies';
 import { verifyAuthToken } from '../utils/security';
 
 export interface AuthenticatedRequest extends Request {
@@ -10,6 +11,8 @@ export interface AuthenticatedRequest extends Request {
     currency: string;
     theme: 'light' | 'dark';
   };
+  sessionJti?: string;
+  sessionExp?: number;
 }
 
 export async function requireAuth(
@@ -18,23 +21,25 @@ export async function requireAuth(
   next: NextFunction
 ): Promise<void> {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    const token = getSessionCookie(req);
+    if (!token) {
       res.status(401).json({
         error: 'Authentication required. Please sign in to continue.',
       });
       return;
     }
 
-    const token = authHeader.slice(7).trim();
-    if (!token) {
-      res.status(401).json({
-        error: 'Authentication token is missing.',
-      });
-      return;
+    const payload = verifyAuthToken(token);
+    if (payload.jti) {
+      const revoked = await store.isTokenRevoked(payload.jti);
+      if (revoked) {
+        res.status(401).json({
+          error: 'Your session has been signed out. Please sign in again.',
+        });
+        return;
+      }
     }
 
-    const payload = verifyAuthToken(token);
     const user = await store.findUserById(payload.sub);
     if (!user) {
       res.status(401).json({
@@ -50,10 +55,12 @@ export async function requireAuth(
       currency: user.currency,
       theme: user.theme,
     };
+    req.sessionJti = payload.jti;
+    req.sessionExp = payload.exp;
     next();
   } catch {
     res.status(401).json({
-      error: 'Invalid or expired authentication token. Please sign in again.',
+      error: 'Invalid or expired authentication session. Please sign in again.',
     });
   }
 }

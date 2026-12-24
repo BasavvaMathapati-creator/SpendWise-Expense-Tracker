@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { Loader2, Wallet } from 'lucide-react';
 import { Toaster } from 'react-hot-toast';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { TransactionModal } from './components/TransactionModal';
@@ -14,8 +15,27 @@ import { SettingsPage } from './pages/SettingsPage';
 import { TransactionsPage } from './pages/TransactionsPage';
 import type { Transaction, TransactionType } from './types';
 
+function SessionLoadingScreen() {
+  return (
+    <div className="min-h-screen w-full flex flex-col items-center justify-center bg-[#F6F7FA] dark:bg-[#0B0E17] px-4">
+      <div className="flex items-center gap-2.5 mb-5">
+        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-700 text-white dark:bg-indigo-500">
+          <Wallet className="h-5 w-5" />
+        </div>
+        <span className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+          SpendWise
+        </span>
+      </div>
+      <div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
+        <Loader2 className="h-4 w-4 animate-spin text-indigo-700 dark:text-indigo-400" />
+        <span>Verifying your session…</span>
+      </div>
+    </div>
+  );
+}
+
 function WorkspaceRoutes() {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isInitializing } = useAuth();
   const [refreshKey, setRefreshKey] = useState(0);
 
   const [txModalOpen, setTxModalOpen] = useState(false);
@@ -37,6 +57,11 @@ function WorkspaceRoutes() {
     setDefaultTxType(tx.type);
     setTxModalOpen(true);
   }, []);
+
+  // Wait for /api/auth/me before deciding whether to redirect to /auth
+  if (isInitializing) {
+    return <SessionLoadingScreen />;
+  }
 
   if (!isAuthenticated) {
     return (

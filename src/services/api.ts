@@ -1,16 +1,6 @@
 import axios, { AxiosError } from 'axios';
 
-// Token is kept strictly in JS/React memory (never persisted in localStorage/sessionStorage).
-let memoryAuthToken: string | null = null;
 let onUnauthorizedCallback: (() => void) | null = null;
-
-export function setApiAuthToken(token: string | null): void {
-  memoryAuthToken = token;
-}
-
-export function getApiAuthToken(): string | null {
-  return memoryAuthToken;
-}
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
   onUnauthorizedCallback = handler;
@@ -20,27 +10,27 @@ const baseURL = (import.meta.env.VITE_API_URL || '').trim().replace(/\/$/, '') |
 
 export const api = axios.create({
   baseURL,
+  // Always send HttpOnly session cookies (works both same-origin and cross-origin with CORS).
+  withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
+    // Custom header enforced by backend CSRF protection on state-changing requests.
+    'X-Requested-With': 'XMLHttpRequest',
   },
   timeout: 15000,
-});
-
-api.interceptors.request.use((config) => {
-  if (memoryAuthToken) {
-    config.headers.Authorization = `Bearer ${memoryAuthToken}`;
-  }
-  return config;
 });
 
 api.interceptors.response.use(
   (response) => response,
   (error: AxiosError<{ error?: string }>) => {
     const reqUrl = error.config?.url || '';
-    const isAuthAttempt =
-      reqUrl.includes('/auth/login') || reqUrl.includes('/auth/register');
+    const isAuthFlow =
+      reqUrl.includes('/auth/login') ||
+      reqUrl.includes('/auth/register') ||
+      reqUrl.includes('/auth/me') ||
+      reqUrl.includes('/auth/logout');
 
-    if (error.response?.status === 401 && !isAuthAttempt && memoryAuthToken) {
+    if (error.response?.status === 401 && !isAuthFlow) {
       if (onUnauthorizedCallback) {
         onUnauthorizedCallback();
       }
@@ -49,7 +39,10 @@ api.interceptors.response.use(
   }
 );
 
-export function extractApiError(error: unknown, fallback = 'Something went wrong. Please try again.'): string {
+export function extractApiError(
+  error: unknown,
+  fallback = 'Something went wrong. Please try again.'
+): string {
   if (axios.isAxiosError(error)) {
     const serverMsg = (error.response?.data as { error?: string } | undefined)?.error;
     if (serverMsg && typeof serverMsg === 'string') {

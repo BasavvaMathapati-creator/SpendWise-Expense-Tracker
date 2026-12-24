@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env';
 
@@ -7,6 +8,7 @@ const BCRYPT_ROUNDS = 10;
 export interface JwtPayload {
   sub: string;
   email: string;
+  jti: string;
   iat?: number;
   exp?: number;
 }
@@ -33,7 +35,8 @@ export async function verifyPassword(
 }
 
 export function signAuthToken(userId: string, email: string): string {
-  return jwt.sign({ sub: userId, email }, env.JWT_SECRET, {
+  const jti = crypto.randomUUID();
+  return jwt.sign({ sub: userId, email, jti }, env.JWT_SECRET, {
     algorithm: 'HS256',
     expiresIn: env.JWT_EXPIRES_IN as jwt.SignOptions['expiresIn'],
   });
@@ -49,6 +52,7 @@ export function verifyAuthToken(token: string): JwtPayload {
   return {
     sub: decoded.sub,
     email: typeof decoded.email === 'string' ? decoded.email : '',
+    jti: typeof decoded.jti === 'string' ? decoded.jti : '',
     iat: decoded.iat,
     exp: decoded.exp,
   };

@@ -320,7 +320,7 @@ export function AuthPage() {
           <div className="mt-8 flex items-center gap-2 border-t border-slate-200/80 dark:border-slate-800 pt-5 text-xs text-slate-500 dark:text-slate-400">
             <Lock className="h-3.5 w-3.5 shrink-0" />
             <span>
-              Your session token stays in browser memory and passwords are salted and hashed on the server.
+              Your session is protected by an HttpOnly cookie and salted password hashing on the server.
             </span>
           </div>
         </div>

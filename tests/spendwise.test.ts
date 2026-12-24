@@ -17,8 +17,8 @@ import { createApp } from '../server';
 const tempDbPath = path.join(os.tmpdir(), `spendwise-test-${Date.now()}.sqlite`);
 let server: Server;
 let baseUrl = '';
-let tokenA = '';
-let tokenB = '';
+let cookieA = '';
+let cookieB = '';
 let txIdA = '';
 let budgetIdA = '';
 let goalIdA = '';
@@ -50,16 +50,30 @@ after(async () => {
   }
 });
 
+function extractCookiePair(setCookieHeader: string | null): string {
+  if (!setCookieHeader) return '';
+  return setCookieHeader.split(';')[0]?.trim() || '';
+}
+
 async function req(
   method: string,
   route: string,
-  opts?: { token?: string; body?: unknown }
+  opts?: {
+    cookie?: string;
+    body?: unknown;
+    headers?: Record<string, string>;
+    omitCsrf?: boolean;
+  }
 ) {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    ...(opts?.headers || {}),
   };
-  if (opts?.token) {
-    headers.Authorization = `Bearer ${opts.token}`;
+  if (!opts?.omitCsrf) {
+    headers['X-Requested-With'] = 'XMLHttpRequest';
+  }
+  if (opts?.cookie) {
+    headers.Cookie = opts.cookie;
   }
   const res = await fetch(`${baseUrl}${route}`, {
     method,
@@ -67,7 +81,12 @@ async function req(
     body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
   });
   const json = await res.json().catch(() => ({}));
-  return { status: res.status, data: json as any };
+  return {
+    status: res.status,
+    data: json as any,
+    setCookie: res.headers.get('set-cookie'),
+    headers: res.headers,
+  };
 }
 
 describe('Financial Calculation Engine', () => {
@@ -175,15 +194,33 @@ describe('Financial Calculation Engine', () => {
   });
 });
 
-describe('SpendWise REST API End-to-End', () => {
-  it('blocks unauthenticated access to protected endpoints', async () => {
-    const res = await req('GET', '/dashboard/summary');
-    assert.equal(res.status, 401);
-    const txRes = await req('GET', '/transactions');
-    assert.equal(txRes.status, 401);
+describe('SpendWise HttpOnly Cookie Auth & REST API', () => {
+  it('blocks unauthenticated and invalid/tampered cookie requests', async () => {
+    assert.equal((await req('GET', '/auth/me')).status, 401);
+    assert.equal((await req('GET', '/dashboard/summary')).status, 401);
+    assert.equal((await req('GET', '/transactions')).status, 401);
+    assert.equal(
+      (await req('GET', '/auth/me', { cookie: 'spendwise_session=invalid.jwt.token' }))
+        .status,
+      401
+    );
   });
 
-  it('registers users, prevents duplicates, hashes passwords, and verifies login', async () => {
+  it('enforces CSRF protection on state-changing routes', async () => {
+    const missingHeader = await req('POST', '/auth/login', {
+      omitCsrf: true,
+      body: { email: 'nobody@example.com', password: 'Password123' },
+    });
+    assert.equal(missingHeader.status, 403);
+
+    const badOrigin = await req('POST', '/auth/login', {
+      headers: { Origin: 'https://evil-attacker.example' },
+      body: { email: 'nobody@example.com', password: 'Password123' },
+    });
+    assert.equal(badOrigin.status, 403);
+  });
+
+  it('sets HttpOnly cookie on register/login without exposing JWT in JSON body', async () => {
     const regA = await req('POST', '/auth/register', {
       body: {
         name: 'Alice Mercer',
@@ -193,10 +230,14 @@ describe('SpendWise REST API End-to-End', () => {
       },
     });
     assert.equal(regA.status, 201);
-    assert.ok(regA.data.token);
+    assert.equal(regA.data.token, undefined); // Never exposed to JS
     assert.equal(regA.data.user.passwordHash, undefined);
-    tokenA = regA.data.token;
+    assert.ok(regA.setCookie?.includes('HttpOnly'));
+    assert.ok(regA.setCookie?.includes('Max-Age=604800'));
+    cookieA = extractCookiePair(regA.setCookie);
+    assert.ok(cookieA.startsWith('spendwise_session='));
 
+    // Duplicate email rejected
     const dup = await req('POST', '/auth/register', {
       body: {
         name: 'Alice Two',
@@ -206,17 +247,31 @@ describe('SpendWise REST API End-to-End', () => {
     });
     assert.equal(dup.status, 409);
 
+    // Invalid login rejected
     const badLogin = await req('POST', '/auth/login', {
       body: { email: 'alice@example.com', password: 'WrongPassword1' },
     });
     assert.equal(badLogin.status, 401);
 
-    const goodLogin = await req('POST', '/auth/login', {
+    // HTTPS proxy login emits Secure; SameSite=None; Partitioned
+    const httpsLogin = await req('POST', '/auth/login', {
+      headers: { 'X-Forwarded-Proto': 'https' },
       body: { email: 'alice@example.com', password: 'Password123' },
     });
-    assert.equal(goodLogin.status, 200);
-    assert.ok(goodLogin.data.token);
+    assert.equal(httpsLogin.status, 200);
+    assert.equal(httpsLogin.data.token, undefined);
+    assert.ok(httpsLogin.setCookie?.includes('HttpOnly'));
+    assert.ok(httpsLogin.setCookie?.includes('Secure'));
+    assert.ok(httpsLogin.setCookie?.includes('SameSite=None'));
+    assert.ok(httpsLogin.setCookie?.includes('Partitioned'));
+    cookieA = extractCookiePair(httpsLogin.setCookie);
 
+    // /api/auth/me restores session from cookie (simulating browser refresh)
+    const meRes = await req('GET', '/auth/me', { cookie: cookieA });
+    assert.equal(meRes.status, 200);
+    assert.equal(meRes.data.user.email, 'alice@example.com');
+
+    // Register Bob for isolation tests
     const regB = await req('POST', '/auth/register', {
       body: {
         name: 'Bob Rivera',
@@ -226,16 +281,16 @@ describe('SpendWise REST API End-to-End', () => {
       },
     });
     assert.equal(regB.status, 201);
-    tokenB = regB.data.token;
+    cookieB = extractCookiePair(regB.setCookie);
   });
 
-  it('creates, updates, filters, and isolates user transactions', async () => {
+  it('creates, updates, filters, and isolates user transactions via cookie auth', async () => {
     const { month, year } = getCurrentMonthYear();
     const today = `${year}-${String(month).padStart(2, '0')}-10`;
 
     // Reject invalid negative amount
     const badTx = await req('POST', '/transactions', {
-      token: tokenA,
+      cookie: cookieA,
       body: {
         title: 'Negative',
         amount: -50,
@@ -249,7 +304,7 @@ describe('SpendWise REST API End-to-End', () => {
 
     // Reject mismatched category/type
     const mismatch = await req('POST', '/transactions', {
-      token: tokenA,
+      cookie: cookieA,
       body: {
         title: 'Mismatch',
         amount: 50,
@@ -263,7 +318,7 @@ describe('SpendWise REST API End-to-End', () => {
 
     // Create income + expense for Alice
     const inc = await req('POST', '/transactions', {
-      token: tokenA,
+      cookie: cookieA,
       body: {
         title: 'Paycheck',
         amount: 4000,
@@ -276,7 +331,7 @@ describe('SpendWise REST API End-to-End', () => {
     assert.equal(inc.status, 201);
 
     const exp = await req('POST', '/transactions', {
-      token: tokenA,
+      cookie: cookieA,
       body: {
         title: 'Grocery Store',
         amount: 320.5,
@@ -291,31 +346,31 @@ describe('SpendWise REST API End-to-End', () => {
 
     // Update Alice's expense
     const upd = await req('PUT', `/transactions/${txIdA}`, {
-      token: tokenA,
+      cookie: cookieA,
       body: { amount: 425 },
     });
     assert.equal(upd.status, 200);
     assert.equal(upd.data.transaction.amount, 425);
 
     // Ensure Bob CANNOT see, update, or delete Alice's records
-    const bobList = await req('GET', '/transactions', { token: tokenB });
+    const bobList = await req('GET', '/transactions', { cookie: cookieB });
     assert.equal(bobList.status, 200);
     assert.equal(bobList.data.total, 0);
 
     const bobEdit = await req('PUT', `/transactions/${txIdA}`, {
-      token: tokenB,
+      cookie: cookieB,
       body: { amount: 1 },
     });
     assert.equal(bobEdit.status, 404);
 
     const bobDelete = await req('DELETE', `/transactions/${txIdA}`, {
-      token: tokenB,
+      cookie: cookieB,
     });
     assert.equal(bobDelete.status, 404);
 
     // Filter search for Alice
     const filtered = await req('GET', '/transactions?search=grocery&type=expense', {
-      token: tokenA,
+      cookie: cookieA,
     });
     assert.equal(filtered.status, 200);
     assert.equal(filtered.data.total, 1);
@@ -325,7 +380,7 @@ describe('SpendWise REST API End-to-End', () => {
   it('tracks monthly budgets, analytics, savings goals, and profile security', async () => {
     const { month, year } = getCurrentMonthYear();
     const createBudget = await req('POST', '/budgets', {
-      token: tokenA,
+      cookie: cookieA,
       body: { category: 'Food', amount: 400, month, year },
     });
     assert.equal(createBudget.status, 201);
@@ -335,20 +390,20 @@ describe('SpendWise REST API End-to-End', () => {
 
     // Duplicate budget in same period returns 409
     const dupBudget = await req('POST', '/budgets', {
-      token: tokenA,
+      cookie: cookieA,
       body: { category: 'Food', amount: 500, month, year },
     });
     assert.equal(dupBudget.status, 409);
 
     // Dashboard summary reflects exact numbers
-    const summary = await req('GET', '/dashboard/summary', { token: tokenA });
+    const summary = await req('GET', '/dashboard/summary', { cookie: cookieA });
     assert.equal(summary.status, 200);
     assert.equal(summary.data.totals.availableBalance, 3575);
     assert.equal(summary.data.budgetOverview.alertsCount, 1);
 
     // Analytics
     const analytics = await req('GET', `/analytics?period=6m&year=${year}`, {
-      token: tokenA,
+      cookie: cookieA,
     });
     assert.equal(analytics.status, 200);
     assert.equal(analytics.data.summary.totalIncome, 4000);
@@ -356,7 +411,7 @@ describe('SpendWise REST API End-to-End', () => {
 
     // Savings goals
     const createGoal = await req('POST', '/goals', {
-      token: tokenA,
+      cookie: cookieA,
       body: {
         title: 'Emergency Fund',
         targetAmount: 1000,
@@ -370,7 +425,7 @@ describe('SpendWise REST API End-to-End', () => {
     assert.equal(createGoal.data.goal.progress, 25);
 
     const updGoal = await req('PUT', `/goals/${goalIdA}`, {
-      token: tokenA,
+      cookie: cookieA,
       body: { currentAmount: 1000 },
     });
     assert.equal(updGoal.status, 200);
@@ -378,26 +433,34 @@ describe('SpendWise REST API End-to-End', () => {
 
     // Email change requires current password
     const badEmailChange = await req('PUT', '/users/profile', {
-      token: tokenA,
+      cookie: cookieA,
       body: { email: 'alice.new@example.com' },
     });
     assert.equal(badEmailChange.status, 400);
 
-    // Clean up created goal/budget/transaction
-    assert.equal((await req('DELETE', `/goals/${goalIdA}`, { token: tokenA })).status, 200);
-    assert.equal((await req('DELETE', `/budgets/${budgetIdA}`, { token: tokenA })).status, 200);
-    assert.equal((await req('DELETE', `/transactions/${txIdA}`, { token: tokenA })).status, 200);
+    // Clean up created records
+    assert.equal(
+      (await req('DELETE', `/goals/${goalIdA}`, { cookie: cookieA })).status,
+      200
+    );
+    assert.equal(
+      (await req('DELETE', `/budgets/${budgetIdA}`, { cookie: cookieA })).status,
+      200
+    );
+    assert.equal(
+      (await req('DELETE', `/transactions/${txIdA}`, { cookie: cookieA })).status,
+      200
+    );
   });
 
-  it('persists SQLite records across database close and reopen', async () => {
+  it('persists SQLite records across reconnect and revokes session on logout', async () => {
     const { month, year } = getCurrentMonthYear();
     const health = await req('GET', '/health');
     assert.equal(health.status, 200);
     assert.equal(health.data.storage, 'sqlite');
 
-    // Create a persistent transaction & budget
     const txRes = await req('POST', '/transactions', {
-      token: tokenB,
+      cookie: cookieB,
       body: {
         title: 'Persistence Check Salary',
         amount: 2750,
@@ -409,18 +472,18 @@ describe('SpendWise REST API End-to-End', () => {
     });
     assert.equal(txRes.status, 201);
 
-    // Close and reopen the SQLite file to simulate server restart
+    // Close and reopen SQLite file to simulate server restart
     disconnectDatabase();
     connectDatabase(tempDbPath);
 
     const summaryAfterRestart = await req('GET', '/dashboard/summary', {
-      token: tokenB,
+      cookie: cookieB,
     });
     assert.equal(summaryAfterRestart.status, 200);
     assert.equal(summaryAfterRestart.data.totals.availableBalance, 2750);
     assert.equal(summaryAfterRestart.data.totals.transactionCount, 1);
 
-    // Verify local dev CORS allows localhost origins
+    // Verify credentialed local dev CORS
     const corsRes = await fetch(`${baseUrl}/health`, {
       headers: { Origin: 'http://localhost:5173' },
     });
@@ -428,5 +491,38 @@ describe('SpendWise REST API End-to-End', () => {
       corsRes.headers.get('access-control-allow-origin'),
       'http://localhost:5173'
     );
+    assert.equal(corsRes.headers.get('access-control-allow-credentials'), 'true');
+
+    // Verify session cookie remains valid across fresh Express app instances sharing the same JWT_SECRET and SQLite DB
+    const secondApp = createApp();
+    let secondServer: Server | undefined;
+    try {
+      const secondUrl = await new Promise<string>((resolve) => {
+        secondServer = secondApp.listen(0, '127.0.0.1', () => {
+          const addr = secondServer!.address() as AddressInfo;
+          resolve(`http://127.0.0.1:${addr.port}/api`);
+        });
+      });
+      const restartMe = await fetch(`${secondUrl}/auth/me`, {
+        headers: { Cookie: cookieB },
+      });
+      assert.equal(restartMe.status, 200);
+      const restartJson = (await restartMe.json()) as { user: { email: string } };
+      assert.equal(restartJson.user.email, 'bob@example.com');
+    } finally {
+      if (secondServer) {
+        await new Promise<void>((resolve, reject) => {
+          secondServer!.close((err) => (err ? reject(err) : resolve()));
+        });
+      }
+    }
+
+    // Verify logout clears cookie and revokes JWT server-side (even if replayed!)
+    const logoutRes = await req('POST', '/auth/logout', { cookie: cookieA });
+    assert.equal(logoutRes.status, 200);
+    assert.ok(logoutRes.setCookie?.includes('Max-Age=0'));
+
+    const replayAfterLogout = await req('GET', '/auth/me', { cookie: cookieA });
+    assert.equal(replayAfterLogout.status, 401);
   });
 });

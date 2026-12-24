@@ -3,9 +3,16 @@ import type { AuthenticatedRequest } from '../middleware/auth';
 import { HttpError } from '../middleware/errorHandler';
 import { store } from '../services/store';
 import {
+  clearSessionCookie,
+  getSessionCookie,
+  SESSION_MAX_AGE_SECONDS,
+  setSessionCookie,
+} from '../utils/cookies';
+import {
   hashPassword,
   sanitizeUser,
   signAuthToken,
+  verifyAuthToken,
   verifyPassword,
 } from '../utils/security';
 import { loginSchema, registerSchema } from '../utils/validators';
@@ -30,8 +37,9 @@ export async function register(
   });
 
   const token = signAuthToken(user.id, user.email);
+  setSessionCookie(req, res, token);
+
   res.status(201).json({
-    token,
     user: sanitizeUser(user),
   });
 }
@@ -52,10 +60,33 @@ export async function login(
   }
 
   const token = signAuthToken(user.id, user.email);
+  setSessionCookie(req, res, token);
+
   res.status(200).json({
-    token,
     user: sanitizeUser(user),
   });
+}
+
+export async function logout(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const token = getSessionCookie(req);
+  if (token) {
+    try {
+      const payload = verifyAuthToken(token);
+      if (payload.jti) {
+        const exp =
+          payload.exp || Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SECONDS;
+        await store.revokeToken(payload.jti, exp);
+      }
+    } catch {
+      // Even if token is already expired or invalid, still clear the cookie
+    }
+  }
+
+  clearSessionCookie(req, res);
+  res.status(200).json({ message: 'Signed out successfully.' });
 }
 
 export async function me(
@@ -67,6 +98,7 @@ export async function me(
   }
   const user = await store.findUserById(req.user.id);
   if (!user) {
+    clearSessionCookie(req, res);
     throw new HttpError(404, 'Account not found.');
   }
   res.status(200).json({ user: sanitizeUser(user) });

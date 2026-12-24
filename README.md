@@ -84,8 +84,9 @@ Local development requires **zero environment variables**. For production deploy
 ## Security Approach
 
 - Passwords are salted and hashed server-side using `bcryptjs`.
-- JWT tokens (`HS256`) are kept exclusively in React memory and sent over `Authorization: Bearer` headers — never written to `localStorage` or `sessionStorage`.
+- JWT tokens (`HS256`, 7-day expiry) are stored strictly in `HttpOnly` cookies — never returned in JSON response bodies or written to `localStorage`/`sessionStorage`.
+- Production and HTTPS responses emit `HttpOnly; Secure; SameSite=None; Partitioned` (supporting both HTTPS embedded frames and cross-origin deployments with `credentials: true`).
+- `POST /api/auth/logout` revokes the token's `jti` in SQLite (`revoked_tokens`) and clears the cookie so logged-out sessions cannot be replayed.
+- All state-changing API requests (`POST`, `PUT`, `PATCH`, `DELETE`) enforce CSRF protection requiring `X-Requested-With` and validating the `Origin` header against the server allowlist.
 - All SQLite queries use parameterized placeholders (`?`) with strict allowlisted sort columns and foreign key enforcement.
-- All API bodies are validated with Zod to reject negative amounts, mismatched category/type pairs, malformed dates, and unexpected fields.
-- Every protected query and mutation enforces authenticated `user_id` ownership, and email updates require confirming the current password.
-- Auth routes apply strict rate limiting, CORS avoids wildcards, and CSV exports neutralize spreadsheet formula characters.
+- All API bodies are validated with Zod, protected routes enforce authenticated `user_id` ownership, and email updates require confirming the current password.

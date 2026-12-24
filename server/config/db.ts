@@ -89,6 +89,14 @@ function runMigrations(db: DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_goals_user_target
       ON savings_goals(user_id, target_date ASC);
+
+    CREATE TABLE IF NOT EXISTS revoked_tokens (
+      jti TEXT PRIMARY KEY,
+      expires_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_revoked_tokens_exp
+      ON revoked_tokens(expires_at);
   `);
 }
 

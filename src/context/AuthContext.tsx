@@ -6,17 +6,14 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import {
-  api,
-  setApiAuthToken,
-  setUnauthorizedHandler,
-} from '../services/api';
+import { api, setUnauthorizedHandler } from '../services/api';
 import type { User } from '../types';
 import { useTheme } from './ThemeContext';
 
 interface AuthContextValue {
   user: User | null;
   isAuthenticated: boolean;
+  isInitializing: boolean;
   isLoading: boolean;
   login: (email: string, password: string) => Promise<User>;
   register: (input: {
@@ -25,7 +22,7 @@ interface AuthContextValue {
     password: string;
     currency?: string;
   }) => Promise<User>;
-  logout: () => void;
+  logout: () => Promise<void>;
   updateUserState: (user: User) => void;
   refreshUser: () => Promise<void>;
 }
@@ -34,30 +31,63 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const [isInitializing, setIsInitializing] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const { setTheme } = useTheme();
 
-  const logout = useCallback(() => {
-    setApiAuthToken(null);
+  const clearSessionState = useCallback(() => {
     setUser(null);
   }, []);
 
+  const logout = useCallback(async () => {
+    try {
+      await api.post('/auth/logout');
+    } catch {
+      // Clear local user state even if session is already expired or unreachable
+    } finally {
+      setUser(null);
+    }
+  }, []);
+
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      logout();
-    });
+    setUnauthorizedHandler(clearSessionState);
     return () => setUnauthorizedHandler(null);
-  }, [logout]);
+  }, [clearSessionState]);
+
+  // Restore authenticated session from HttpOnly cookie on initial app boot / refresh
+  useEffect(() => {
+    let active = true;
+    const verifySession = async () => {
+      try {
+        const res = await api.get<{ user: User }>('/auth/me');
+        if (!active) return;
+        setUser(res.data.user);
+        if (res.data.user.theme === 'dark' || res.data.user.theme === 'light') {
+          setTheme(res.data.user.theme);
+        }
+      } catch {
+        if (!active) return;
+        setUser(null);
+      } finally {
+        if (active) {
+          setIsInitializing(false);
+        }
+      }
+    };
+    void verifySession();
+    return () => {
+      active = false;
+    };
+  }, [setTheme]);
 
   const login = useCallback(
     async (email: string, password: string): Promise<User> => {
       setIsLoading(true);
       try {
-        const res = await api.post<{ token: string; user: User }>('/auth/login', {
+        const res = await api.post<{ user: User }>('/auth/login', {
           email,
           password,
         });
-        setApiAuthToken(res.data.token);
         setUser(res.data.user);
         if (res.data.user.theme === 'dark' || res.data.user.theme === 'light') {
           setTheme(res.data.user.theme);
@@ -79,11 +109,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }): Promise<User> => {
       setIsLoading(true);
       try {
-        const res = await api.post<{ token: string; user: User }>(
-          '/auth/register',
-          input
-        );
-        setApiAuthToken(res.data.token);
+        const res = await api.post<{ user: User }>('/auth/register', input);
         setUser(res.data.user);
         return res.data.user;
       } finally {
@@ -102,15 +128,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const res = await api.get<{ user: User }>('/auth/me');
       setUser(res.data.user);
     } catch {
-      logout();
+      setUser(null);
     }
-  }, [logout]);
+  }, []);
 
   return (
     <AuthContext.Provider
       value={{
         user,
         isAuthenticated: Boolean(user),
+        isInitializing,
         isLoading,
         login,
         register,

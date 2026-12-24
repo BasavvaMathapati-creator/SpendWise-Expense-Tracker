@@ -283,7 +283,7 @@ export function SettingsPage() {
             Sign out
           </h2>
           <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-            Clears your active session token from browser memory.
+            Revokes your active session on the server and clears the HttpOnly authentication cookie.
           </p>
         </div>
         <Button variant="outline" onClick={logout}>

@@ -734,4 +734,24 @@ export const store = {
       .run(goalId, userId);
     return Number(res.changes) > 0;
   },
+
+  // ---------------- REVOKED TOKENS ----------------
+  async revokeToken(jti: string, expiresAtUnixSeconds: number): Promise<void> {
+    if (!jti) return;
+    const db = getDb();
+    db.prepare(
+      'INSERT OR IGNORE INTO revoked_tokens (jti, expires_at) VALUES (?, ?)'
+    ).run(jti, Math.floor(expiresAtUnixSeconds));
+    const nowUnix = Math.floor(Date.now() / 1000);
+    db.prepare('DELETE FROM revoked_tokens WHERE expires_at <= ?').run(nowUnix);
+  },
+
+  async isTokenRevoked(jti: string): Promise<boolean> {
+    if (!jti) return false;
+    const db = getDb();
+    const row = db
+      .prepare('SELECT 1 FROM revoked_tokens WHERE jti = ? LIMIT 1')
+      .get(jti);
+    return Boolean(row);
+  },
 };

@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { getStorageBackend } from '../config/db';
 import { getAnalytics } from '../controllers/analyticsController';
-import { login, me, register } from '../controllers/authController';
+import { login, logout, me, register } from '../controllers/authController';
 import {
   createBudget,
   deleteBudget,
@@ -24,6 +24,7 @@ import {
 } from '../controllers/transactionController';
 import { changePassword, updateProfile } from '../controllers/userController';
 import { requireAuth } from '../middleware/auth';
+import { csrfProtection } from '../middleware/csrf';
 import { asyncHandler } from '../middleware/errorHandler';
 
 const router = Router();
@@ -49,6 +50,7 @@ const authLimiter = rateLimit({
 });
 
 router.use(apiLimiter);
+router.use(csrfProtection);
 
 router.get('/health', (_req, res) => {
   res.status(200).json({
@@ -57,9 +59,10 @@ router.get('/health', (_req, res) => {
   });
 });
 
-// Authentication
+// Authentication (HttpOnly cookie session)
 router.post('/auth/register', authLimiter, asyncHandler(register));
 router.post('/auth/login', authLimiter, asyncHandler(login));
+router.post('/auth/logout', asyncHandler(logout));
 router.get('/auth/me', requireAuth, asyncHandler(me));
 
 // Protected API routes
